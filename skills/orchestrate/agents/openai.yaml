@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orchestrate"
+  short_description: "Delegate bounded tasks and improve executor reliability"
+  default_prompt: "Use $orchestrate for this task. Ask which model should orchestrate and how to access it when those choices are missing, then use bounded tasks and evidence-linked handoffs."

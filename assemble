@@ -1,0 +1,85 @@
+#!/bin/sh
+set -eu
+
+python_command=python3
+
+python_ready() {
+  command -v "$1" >/dev/null 2>&1 &&
+    "$1" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1
+}
+
+install_python() {
+  printf 'Python 3.8 or newer is missing, too old, or unable to start.\n' >&2
+  if [ ! -t 0 ] || [ ! -t 2 ]; then
+    printf 'Install Python manually, or rerun ./assemble in a terminal to approve installation.\n' >&2
+    return 1
+  fi
+  for argument in "$@"; do
+    if [ "$argument" = --dry-run ]; then
+      printf 'Dry runs do not install Python. Install it manually or rerun without --dry-run.\n' >&2
+      return 1
+    fi
+  done
+
+  python_fallback=/usr/bin/python3
+  case "$(uname -s)" in
+    Darwin)
+      if ! command -v brew >/dev/null 2>&1; then
+        printf 'Install Python from https://www.python.org/downloads/, or install Homebrew and rerun ./assemble.\n' >&2
+        return 1
+      fi
+      set -- brew install python
+      python_fallback="$(brew --prefix)/bin/python3"
+      ;;
+    Linux)
+      if command -v apt-get >/dev/null 2>&1; then
+        set -- apt-get install python3
+      elif command -v dnf >/dev/null 2>&1; then
+        set -- dnf install python3
+      else
+        printf 'No supported package manager found. Install Python 3.8 or newer manually and rerun ./assemble.\n' >&2
+        return 1
+      fi
+      if [ "$(id -u)" -ne 0 ]; then
+        if ! command -v sudo >/dev/null 2>&1; then
+          printf 'Python installation requires administrator access. Install it manually or ask an administrator.\n' >&2
+          return 1
+        fi
+        set -- sudo "$@"
+      fi
+      ;;
+    *)
+      printf 'Install Python 3.8 or newer manually and rerun ./assemble.\n' >&2
+      return 1
+      ;;
+  esac
+
+  printf '\nProposed command:' >&2
+  printf ' %s' "$@" >&2
+  printf '\nThis may download packages and request administrator approval.\nRun this command to install Python? [y/N] ' >&2
+  IFS= read -r answer || return 1
+  case "$answer" in
+    y|Y|yes|YES|Yes) ;;
+    *) printf 'Python installation skipped. No package-manager command was run.\n' >&2; return 1 ;;
+  esac
+  if ! "$@"; then
+    printf 'Python installation failed. Resolve the package-manager error and rerun ./assemble.\n' >&2
+    return 1
+  fi
+  hash -r
+  if python_ready "$python_command"; then
+    return 0
+  elif python_ready "$python_fallback"; then
+    python_command="$python_fallback"
+  else
+    printf 'Python 3.8 or newer is still unavailable. Check your Python installation and PATH, then rerun ./assemble.\n' >&2
+    return 1
+  fi
+}
+
+if ! python_ready "$python_command"; then
+  install_python "$@" || exit 1
+fi
+
+repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
+exec "$python_command" "$repo_root/assemble.py" "$@"
