@@ -21,26 +21,20 @@ Clone this repo, open a terminal in its folder, and run:
 Assemble your crew in three steps:
 
 1. Choose harnesses, with detected harnesses selected by default
-2. Choose content for each harness, including personas, skills, and available dsh plugins or presets
+2. Choose content for each harness, including personas, skills, and/or plugins
 3. Review the destination paths and approve installation
 
-Use **↑ / ↓** or **j / k** to move, **Space** to select or deselect, and **Enter** or **→** to continue. Press **b** or **←** to go back; your selections are preserved. Press **a** to toggle all harnesses or all skills/plugins. Press **q**, **Esc**, or **Ctrl+C** to cancel
-
-The title and crew appear above each configuration step. Brighter lime-green light from the laptop washes across their faces and overalls with a gentle, uneven flicker; its lid stays dark. The installer opens directly on harness selection. Selected entries use a compact, two-row minion marker, so all four harness choices fit on an 80×24 screen. Each page clears the preceding page. A navigation chain above the prompt highlights the current page and shows the remaining harnesses, Review, and Install. Use **↑ / ↓** to scroll through the full review; **b / ←** returns to content selection. Harness titles keep distinct colors throughout: Claude Code in red, Codex / ChatGPT in green, dsh in cyan, and ZCode in magenta. Press **y** to approve installation; **Enter** declines
-
-A harness is detected when its command is on `PATH` or its configuration directory exists. Undetected harnesses are still available, so you can prepare their configuration in advance. Each harness starts with its first persona and all skills selected. Personas and standalone dsh presets are mutually exclusive, and both can be left unselected
+A harness is detected when its command is on `PATH` or its configuration directory exists. Undetected harnesses are still available, so you can prepare their configuration in advance.
 
 ## Requirements
 
-- Python 3.8 or newer, with no additional Python packages
+- Python 3.8 or newer
 - macOS, Linux, or Windows through WSL, on Intel/AMD or ARM
 - dsh and pnpm on `PATH` when installing dsh personas, presets, or plugins
 
 The shell script is a small launcher. You can also run `python3 assemble.py` directly. The installer configures existing harnesses, it does not download their applications
 
 If Python is missing, too old, or unable to start, `./assemble` can offer to install it through an existing Homebrew installation on macOS, or apt/dnf on Linux and WSL. It shows the exact command and requires an explicit yes before running it. Linux installation may require administrator access. Python is checked again before setup continues
-
-Declining leaves Python unchanged. Non-interactive runs and dry runs never install Python, and `--yes` does not authorize Python installation. If no supported package manager is available, the launcher gives manual installation guidance
 
 ## Useful commands
 
