@@ -102,18 +102,23 @@ class Item:
     name: str
     path: Path
     description: str = ""
+    display_name: str = ""
+
+    @property
+    def label(self):
+        return self.display_name or self.name
 
 
-def resource_description(path):
-    """Read package metadata or a plain, quoted, or folded frontmatter description."""
+def resource_description(path, field="description", default="No description provided"):
+    """Read a package or frontmatter text field, including quoted and folded values."""
     if path.suffix == ".json":
         metadata = json.loads(path.read_text())
-        value = metadata.get("description", "") if isinstance(metadata, dict) else ""
+        value = metadata.get(field, "") if isinstance(metadata, dict) else ""
     else:
         text = path.read_text()
         frontmatter = re.match(r"\A---\n(.*?)\n---(?:\n|\Z)", text, re.DOTALL)
         header = frontmatter.group(1) if frontmatter else ""
-        match = re.search(r"^description:[ \t]*(.*)$", header, re.MULTILINE)
+        match = re.search(rf"^{re.escape(field)}:[ \t]*(.*)$", header, re.MULTILINE)
         value = match.group(1).strip() if match else ""
         if value in (">", ">-", "|", "|-"):
             continuation = header[match.end():].splitlines()
@@ -127,7 +132,7 @@ def resource_description(path):
             value = json.loads(value)
         elif value.startswith("'") and value.endswith("'"):
             value = value[1:-1].replace("''", "'")
-    return " ".join(value.split()) if isinstance(value, str) and value.strip() else "No description provided"
+    return " ".join(value.split()) if isinstance(value, str) and value.strip() else default
 
 
 def harness_home(harness):
@@ -145,8 +150,9 @@ def detected(harness):
 def catalog(harness, root=ROOT):
     items = []
     persona_root = root / "personas"
-    items.extend(Item("persona", path.stem, path, resource_description(path))
-                 for path in sorted(persona_root.glob("*.md")) if path.is_file())
+    items.extend(Item("persona", path.stem, path, resource_description(path),
+                      resource_description(path, "display_name", ""))
+                 for path in sorted(persona_root.glob("*.md"), key=lambda path: (path.stem != "occam", path.name)) if path.is_file())
     names = set()
     for path in sorted((root / "skills").rglob("SKILL.md")):
         name = path.parent.name
@@ -189,7 +195,7 @@ def read_key(timeout=None):
 
 
 def choose(title, labels, selected=(), kinds=None, note="", required=False, descriptions=None, navigation=None, allow_back=False):
-    """Space toggles entries; a persona and a preset cannot be selected together."""
+    """Space toggles entries; default choices are mutually exclusive."""
     selected = set(selected)
     cursor = 0
     message = note
@@ -245,11 +251,11 @@ def choose(title, labels, selected=(), kinds=None, note="", required=False, desc
                 if cursor in selected:
                     selected.remove(cursor)
                 else:
-                    if kinds and kinds[cursor] in ("persona", "preset"):
-                        selected = {i for i in selected if kinds[i] not in ("persona", "preset")}
+                    if kinds and kinds[cursor] == "default":
+                        selected = {i for i in selected if kinds[i] != "default"}
                     selected.add(cursor)
             elif key == "all":
-                eligible = {i for i in range(len(labels)) if not kinds or kinds[i] in ("skill", "plugin")}
+                eligible = {i for i in range(len(labels)) if not kinds or kinds[i] != "default"}
                 selected = selected - eligible if eligible <= selected else selected | eligible
             elif key in ("enter", "next"):
                 if required and not selected:
@@ -258,9 +264,9 @@ def choose(title, labels, selected=(), kinds=None, note="", required=False, desc
                     return (sorted(selected), False) if allow_back else sorted(selected)
 
 
-def review(plan, profile, dry_run=False, navigation=None):
+def review(plan, profile, dry_run=False, navigation=None, defaults=None):
     with io.StringIO() as output:
-        summarize(plan, profile, colored=False, stream=output)
+        summarize(plan, profile, colored=False, stream=output, defaults=defaults)
         summary = output.getvalue().strip().splitlines()[1:]
     offset, drawn, previous_size = 0, [], None
     finish_only = dry_run or not any(plan.values())
@@ -275,7 +281,7 @@ def review(plan, profile, dry_run=False, navigation=None):
                        replace_whitespace=False, drop_whitespace=False) or [""])]
             visible = max(1, size.lines-len(header)-len(trail)-4)
             offset = min(offset, max(0, len(content)-visible))
-            prompt = "Enter to finish without changes" if finish_only else "Install this selection? [y/N]"
+            prompt = "Enter to finish without changes" if finish_only else "Install this selection? [Y/n]"
             lines = header + trail + [yellow("Review installation"[:size.columns-1])]
             lines += [harness_titles(line) for line in content[offset:offset+visible]]
             lines += [f"Up/down scroll {offset+1}-{min(offset+visible, len(content))}/{len(content)}  b/left back  q cancel"[:size.columns-1],
@@ -290,9 +296,9 @@ def review(plan, profile, dry_run=False, navigation=None):
                 offset = max(0, offset-1)
             elif key == "down":
                 offset = min(max(0, len(content)-visible), offset+1)
-            elif key in ("enter", "no"):
+            elif key == "no":
                 return finish_only
-            elif key == "yes" and not finish_only:
+            elif key == "enter" or (key == "yes" and not finish_only):
                 return True
 
 
@@ -345,10 +351,62 @@ def ensure_link(destination, source):
     print(f"  Linked {destination} -> {source}")
 
 
-def configure_claude(destination, source):
+PERSONA_DIRECTORY_MARKER = "<!-- Minions installed personas -->"
+MANAGED_DEFAULT_MARKER = "<!-- Minions managed default persona -->"
+
+
+def persona_directory(harness, home, default):
+    lines = []
+    registered = set()
+    if harness == "dsh":
+        # Bundles are shared across profiles, so list installations across this dsh home.
+        for path in (home / "profiles").glob("*/package.json"):
+            try:
+                profile = json.loads(path.read_text())
+            except (FileNotFoundError, json.JSONDecodeError):
+                continue
+            for name in profile.get("dsh", {}).get("profile", {}).get("bundles", []):
+                source = profile.get("dependencies", {}).get(name)
+                if isinstance(source, str):
+                    registered.add((name, source))
+    for item in catalog(harness):
+        if item.kind != "persona" or item.name == default:
+            continue
+        if harness == "dsh":
+            path = home / ".minions" / "personas" / item.name / "AGENTS.md"
+            if not path.is_file() or path.is_symlink():
+                continue
+            if (f"@local/dsh-{item.name}-preset", f"link:{path.parent}") not in registered:
+                continue
+        else:
+            path = home / "personas" / (item.name + ".md")
+            if not path.is_symlink() or not path.is_file() or path.resolve() != item.path.resolve():
+                continue
+        lines.append(f"- **{item.label}** (`{item.name}`): `{path}` — {item.description}")
+    if not lines:
+        return ""
+    guidance = ("Use a persona's preset when it is enabled in the active dsh profile."
+                if harness == "dsh" else
+                "For a chat-specific switch, read the requested persona file and adopt its guidance for that chat.")
+    return ("\n\n" + PERSONA_DIRECTORY_MARKER + "\n## Other installed Minions personas\n\n"
+            + guidance + " When delegation is authorized and supported, pass the relevant persona's "
+            "instructions to the worker with its assignment.\n\n" + "\n".join(lines) + "\n")
+
+
+def configure_agent_default(destination, source, directory):
+    content = MANAGED_DEFAULT_MARKER + "\n" + source.read_text().rstrip() + directory.rstrip() + "\n"
+    if destination.is_symlink() or (destination.exists() and (
+            not destination.is_file() or not destination.read_text().startswith(MANAGED_DEFAULT_MARKER + "\n"))):
+        prepare_destination(destination)
+    if not destination.exists() or destination.read_text() != content:
+        destination.write_text(content)
+        print(f"  Updated {destination}")
+
+
+def configure_claude(destination, source, directory=""):
     source = source.resolve()
     if destination.is_symlink():
-        if destination.resolve() == source:
+        if destination.resolve() == source and not directory:
             print(f"  Already linked: {destination}")
             return
         prepare_destination(destination)
@@ -357,18 +415,22 @@ def configure_claude(destination, source):
     begin = "<!-- BEGIN cfg-harness shared AGENTS.md -->"
     end = "<!-- END cfg-harness shared AGENTS.md -->"
     escaped = str(source).replace("\\", "\\\\").replace(" ", "\\ ")
-    block = f"{begin}\n@{escaped}\n{end}"
+    import_line = f"@{escaped}"
+    block = f"{begin}\n{import_line}{directory.rstrip()}\n{end}"
     text = destination.read_text() if destination.exists() else ""
     if begin in text and end in text:
         if text.count(begin) != 1 or text.count(end) != 1:
             raise ValueError(f"Multiple cfg-harness blocks in {destination}; edit it manually")
         start = text.index(begin)
         finish = text.index(end, start) + len(end)
+        outside = text[:start] + text[finish:]
+        if import_line in outside.splitlines():
+            block = f"{begin}{directory.rstrip()}\n{end}" if directory else ""
         updated = text[:start] + block + text[finish:]
     elif begin in text or end in text:
         raise ValueError(f"Incomplete cfg-harness block in {destination}; edit it manually")
-    elif f"@{escaped}" in text.splitlines():
-        updated = text
+    elif import_line in text.splitlines():
+        updated = text.rstrip() + f"\n\n{begin}{directory.rstrip()}\n{end}\n" if directory else text
     else:
         updated = text.rstrip() + ("\n\n" if text.strip() else "") + block + "\n"
     if updated != text:
@@ -459,8 +521,7 @@ def set_dsh_default(destination, preset):
 
 
 def default_selection(items):
-    persona = next((index for index, item in enumerate(items) if item.kind == "persona"), None)
-    return [index for index, item in enumerate(items) if item.kind == "skill" or index == persona]
+    return [index for index, item in enumerate(items) if item.kind in ("persona", "skill")]
 
 
 def dsh_persona_files(item, home):
@@ -475,7 +536,7 @@ def dsh_persona_files(item, home):
     }
     replacements = {
         "__PERSONA_ID__": item.name,
-        "__PERSONA_NAME__": json.dumps(item.name.replace("-", " ").title()),
+        "__PERSONA_NAME__": json.dumps(item.display_name or item.name.replace("-", " ").title()),
         "__PERSONA_DESCRIPTION__": json.dumps(item.description),
         "__PERSONA_HOME__": json.dumps(str(bundle)),
     }
@@ -494,14 +555,17 @@ def dsh_persona_files(item, home):
     return bundle, files
 
 
-def generate_dsh_persona(item, home):
+def generate_dsh_persona(item, home, as_default=False):
     bundle, files = dsh_persona_files(item, home)
+    instructions = bundle / "AGENTS.md"
+    if as_default or (instructions.is_file() and PERSONA_DIRECTORY_MARKER in instructions.read_text()):
+        files["AGENTS.md"] = files["AGENTS.md"].rstrip() + persona_directory("dsh", home, item.name).rstrip() + "\n"
     bundle.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         destination = bundle / name
         if not destination.exists() or destination.read_text() != content:
             destination.write_text(content)
-    return Item("preset", item.name, bundle, item.description)
+    return Item("preset", item.name, bundle, item.description, item.display_name)
 
 
 def dsh_preset_ids(patch):
@@ -548,21 +612,26 @@ def bundle_manifest(item):
     return manifest
 
 
-def preflight(plan, profile):
+def preflight(plan, profile, defaults=None):
+    defaults = defaults or {}
     if "dsh" in plan and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", profile):
         raise ValueError(f"Invalid DSH profile name: {profile}")
     for harness, items in plan.items():
         home = harness_home(harness)
+        default = defaults.get(harness)
+        if default and not any(item.name == default and item.kind in ("persona", "preset") for item in items):
+            raise ValueError(f"Default must be a selected persona or preset for {LABELS[harness]}: {default}")
+        if harness != "dsh" and any(item.kind == "persona" for item in items) and (home / "personas").is_symlink():
+            raise ValueError(f"Refusing to install into symlinked personas directory: {home / 'personas'}")
         if harness == "dsh" and any(item.kind != "skill" for item in items):
             for command in ("dsh", "pnpm"):
                 if not shutil.which(command):
                     raise ValueError(f"{command} is required to install DSH personas, presets, and plugins")
-            default = next((item for item in items if item.kind in ("persona", "preset")), None)
             if default:
                 patch = home / "profiles" / profile / "cordis.patch.yml"
                 if patch.is_symlink():
                     raise ValueError(f"Refusing to edit symlinked DSH profile patch: {patch}")
-                dsh_default_text(patch, default.name)
+                dsh_default_text(patch, default)
         for item in items:
             if harness == "dsh" and item.kind != "skill":
                 if item.kind == "persona":
@@ -582,13 +651,14 @@ def install_bundle(item, home, profile):
     same_source = installed.get("dependencies", {}).get(name) == source
     active = item.kind == "plugin" or name in installed.get("dsh", {}).get("profile", {}).get("bundles", [])
     if same_source and active:
-        print(f"  Already installed: {item.name}")
+        print(f"  Already installed: {item.label}")
     else:
-        print(f"  Installing {item.kind}: {item.name}", flush=True)
+        print(f"  Installing {item.kind}: {item.label}", flush=True)
         subprocess.run(["dsh", "plugin", "--profile", profile, "add", source], check=True)
 
 
-def install(plan, profile):
+def install(plan, profile, defaults=None):
+    defaults = defaults or {}
     for harness, items in plan.items():
         if not items:
             continue
@@ -604,17 +674,27 @@ def install(plan, profile):
             elif harness == "dsh":
                 bundle = generate_dsh_persona(item, home) if item.kind == "persona" else item
                 install_bundle(bundle, home, profile)
-                if item.kind in ("persona", "preset"):
-                    set_dsh_default(home / "profiles" / profile / "cordis.patch.yml", item.name)
-            elif harness == "claude":
-                configure_claude(home / "CLAUDE.md", item.path)
             else:
-                ensure_link(home / "AGENTS.md", item.path)
+                ensure_link(home / "personas" / (item.name + ".md"), item.path)
+        default = next((item for item in items if item.kind in ("persona", "preset")
+                        and item.name == defaults.get(harness)), None)
+        if default:
+            if harness == "dsh":
+                if default.kind == "persona":
+                    generate_dsh_persona(default, home, as_default=True)
+                set_dsh_default(home / "profiles" / profile / "cordis.patch.yml", default.name)
+            else:
+                directory = persona_directory(harness, home, default.name)
+                if harness == "claude":
+                    configure_claude(home / "CLAUDE.md", default.path, directory)
+                else:
+                    configure_agent_default(home / "AGENTS.md", default.path, directory)
         if harness == "zcode" and any(item.kind == "skill" for item in items):
             print("  Refresh Settings > Skills in ZCode to load the linked skills")
 
 
-def summarize(plan, profile, colored=None, stream=None, title="Review installation"):
+def summarize(plan, profile, colored=None, stream=None, title="Review installation", defaults=None):
+    defaults = defaults or {}
     stream = sys.stdout if stream is None else stream
     colored = stream.isatty() if colored is None else colored
 
@@ -636,15 +716,21 @@ def summarize(plan, profile, colored=None, stream=None, title="Review installati
                 previous_kind = item.kind
             if item.kind == "skill":
                 destination = home / "skills" / item.name
-            elif harness == "claude":
-                destination = home / "CLAUDE.md"
             elif harness == "dsh":
                 destination = home / "profiles" / profile
             else:
-                destination = home / "AGENTS.md"
-            emit(f"      {item.name}  ->  {destination}")
+                destination = home / "personas" / (item.name + ".md")
+            emit(f"      {item.label}  ->  {destination}")
             emit(f"        {item.description}")
             emit(f"        from {item.path}")
+        default = next((item for item in items if item.kind in ("persona", "preset")
+                        and item.name == defaults.get(harness)), None)
+        if default:
+            destination = (home / "profiles" / profile / "cordis.patch.yml" if harness == "dsh"
+                           else home / ("CLAUDE.md" if harness == "claude" else "AGENTS.md"))
+            emit(f"    Default: {default.label}  ->  {destination}")
+        else:
+            emit("    Default: unchanged")
     emit("\nUnselected items stay unchanged. Existing files require approval before backup/replacement.")
 
 
@@ -652,7 +738,7 @@ def initial_selection(harness, items, args):
     selection = set(default_selection(items))
     if args.preset and harness == "dsh":
         selection = {index for index in selection if items[index].kind != "persona"}
-    for kind, requested, skip in (("persona", [args.persona] if args.persona else None, args.no_persona),
+    for kind, requested, skip in (("persona", args.persona, args.no_persona),
                                   ("skill", args.skill, args.no_skills)):
         if skip or requested is not None:
             selection = {index for index in selection if items[index].kind != kind}
@@ -669,8 +755,6 @@ def initial_selection(harness, items, args):
             if not matches:
                 raise ValueError(f"Unknown {kind} for dsh: {name}")
             selection.update(matches)
-    if sum(items[index].kind in ("persona", "preset") for index in selection) > 1:
-        raise ValueError("Choose a DSH persona or a standalone preset, since both set the default preset")
     return selection
 
 
@@ -680,7 +764,7 @@ def configure(harnesses, args):
     available = {name: detected(name) for name in names}
     selected = [i for i, name in enumerate(names) if name in harnesses or not harnesses and available[name]]
     labels = [f"{LABELS[name]}  {'detected' if available[name] else 'not detected'}  {harness_home(name)}" for name in names]
-    selections, catalogs = {}, {}
+    selections, catalogs, defaults = {}, {}, {}
     page = 0
     note = "Detected harnesses are selected. You can also configure one before installing it."
     while True:
@@ -700,43 +784,60 @@ def configure(harnesses, args):
                 catalogs[harness] = catalog(harness)
                 selections[harness] = initial_selection(harness, catalogs[harness], args)
             items = catalogs[harness]
-            content_note = "One persona/preset per harness; Space can leave either unselected"
+            content_note = "Select any personas; choose the default separately on the next screen"
             absent = [kind + "s" for kind in ("plugin", "preset") if not any(item.kind == kind for item in items)]
             if absent:
                 content_note += ". No standalone " + " or ".join(absent) + " available"
-            selection, back = choose(f"{LABELS[harness]}: choose content", [item.name for item in items],
+            selection, back = choose(f"{LABELS[harness]}: choose content", [item.label for item in items],
                                      selections[harness], kinds=[item.kind for item in items],
                                      note=content_note if items else "No compatible content available",
                                      descriptions=[item.description for item in items],
                                      navigation=(steps, page), allow_back=True)
             selections[harness] = selection
-            page += -1 if back else 1
+            if back:
+                page -= 1
+                continue
+            candidates = [items[i] for i in selection if items[i].kind in ("persona", "preset")]
+            if candidates:
+                default_names = [None] + [item.name for item in candidates]
+                previous = defaults.get(harness, args.default)
+                initial = default_names.index(previous) if previous in default_names else 0
+                picked, back = choose(f"{LABELS[harness]}: choose default",
+                                      ["Keep current default"] + [item.label for item in candidates],
+                                      [initial], kinds=["default"] * len(default_names),
+                                      note="Install all selected personas; activate at most one. Empty means unchanged.",
+                                      navigation=(steps, page), allow_back=True)
+                defaults[harness] = default_names[picked[0]] if picked else None
+                if back:
+                    continue
+            else:
+                defaults[harness] = None
+            page += 1
             continue
         plan = {name: [item for i, item in enumerate(catalogs[name]) if i in selections[name]] for name in harnesses}
-        approved = review(plan, args.profile, args.dry_run, navigation=(steps, len(steps)-2))
+        approved = review(plan, args.profile, args.dry_run, navigation=(steps, len(steps)-2), defaults=defaults)
         if approved == "back":
             page -= 1
         else:
-            return plan if approved else None
+            return (plan, defaults) if approved else None
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="./assemble", description="Select harnesses and install personas, skills, and DSH bundles.")
     parser.add_argument("harnesses", nargs="*", metavar="HARNESS", help="claude, codex (or chatgpt), dsh, zcode")
-    parser.add_argument("--yes", "-y", action="store_true", help="skip pickers and install the first persona and all skills for explicitly named harnesses")
+    parser.add_argument("--yes", "-y", action="store_true", help="skip pickers; install all personas and skills unless selected explicitly; use --default to activate a persona")
     parser.add_argument("--dry-run", action="store_true", help="preview the selection without modifying harness files")
     parser.add_argument("--profile", default=os.environ.get("DSH_PROFILE", "web"), help="DSH profile (default: DSH_PROFILE or web)")
-    parser.add_argument("--persona", metavar="NAME", help="select a persona by name")
-    parser.add_argument("--no-persona", action="store_true", help="install without changing the persona")
+    parser.add_argument("--persona", action="append", metavar="NAME", help="install a persona by ID; repeat for multiple personas")
+    parser.add_argument("--default", metavar="NAME", help="activate a selected persona/preset; omit to keep the current default")
+    parser.add_argument("--no-persona", action="store_true", help="skip persona installation")
     parser.add_argument("--skill", action="append", metavar="NAME", help="select a skill, repeat for multiple skills")
     parser.add_argument("--no-skills", action="store_true", help="install without changing skills")
     parser.add_argument("--plugin", action="append", metavar="NAME", help="select a standalone DSH plugin, repeat for multiple plugins")
-    parser.add_argument("--preset", metavar="NAME", help="select a standalone DSH preset instead of a persona")
+    parser.add_argument("--preset", metavar="NAME", help="install a standalone DSH preset")
     args = parser.parse_args(argv)
     if args.persona and args.no_persona or args.skill and args.no_skills:
         parser.error("a selection cannot be combined with its --no-* option")
-    if args.persona and args.preset:
-        parser.error("choose a DSH persona or a standalone preset, since both set the default preset")
     harnesses = list(dict.fromkeys(ALIASES.get(name, name) for name in args.harnesses))
     for name in harnesses:
         if name not in LABELS:
@@ -749,11 +850,13 @@ def main(argv=None):
     if not interactive:
         print(f"\nMinions\n{SUBTITLE}\n", flush=True)
     if interactive:
-        plan = configure(harnesses, args)
-        if plan is None:
+        configured = configure(harnesses, args)
+        if configured is None:
             print("No changes made.")
             return 0
+        plan, defaults = configured
     else:
+        defaults = {harness: args.default for harness in harnesses}
         if (args.plugin or args.preset) and "dsh" not in harnesses:
             parser.error("--plugin and --preset require the dsh harness")
         plan = {}
@@ -761,7 +864,10 @@ def main(argv=None):
             items = catalog(harness)
             selection = initial_selection(harness, items, args)
             plan[harness] = [item for i, item in enumerate(items) if i in selection]
-        summarize(plan, args.profile)
+        for harness, items in plan.items():
+            if args.default and not any(item.name == args.default and item.kind in ("persona", "preset") for item in items):
+                parser.error(f"--default must name a selected persona or preset for {LABELS[harness]}: {args.default}")
+        summarize(plan, args.profile, defaults=defaults)
     if not any(plan.values()):
         print("Nothing selected. No changes made.")
         return 0
@@ -774,13 +880,13 @@ def main(argv=None):
         else:
             print("\nDry run complete. No changes made.")
         return 0
-    preflight(plan, args.profile)
+    preflight(plan, args.profile, defaults)
     if interactive:
         size = terminal_size()
         steps = navigation_steps(list(plan))
         draw_screen(configuration_header(size) + navigation_lines((steps, len(steps)-1), size.columns)
                     + ["Installing selected content..."])
-    install(plan, args.profile)
+    install(plan, args.profile, defaults)
     print("\nSetup complete. Restart your harness to pick up the changes.")
     return 0
 

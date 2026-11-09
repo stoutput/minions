@@ -1,4 +1,4 @@
 interface:
   display_name: "Orchestrate"
-  short_description: "Delegate bounded tasks and improve executor reliability"
-  default_prompt: "Use $orchestrate for this task. Ask which model should orchestrate and how to access it when those choices are missing, then use bounded tasks and evidence-linked handoffs."
+  short_description: "Coordinate a small team with minimal context and cost"
+  default_prompt: "Use $orchestrate as the current orchestrator, delegating bounded work to my specified executor model and applying shared model lessons."

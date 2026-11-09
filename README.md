@@ -8,7 +8,7 @@
 
 A little crew of shared personas, skills, and harness bundles for Claude Code, Codex / ChatGPT, dsh, and ZCode
 
-The `orchestrate` skill works across harnesses. It asks which model should orchestrate and how to access it when those choices are missing, then uses bounded tasks, concise handoffs, and searchable transcripts
+The `orchestrate` skill uses the current model to coordinate a small executor team, with bounded tasks, concise handoffs, and searchable transcripts. It minimizes delegation cost and context, and maintains shared model guidance in `~/.local/share/minions/model-registry.md`
 
 ## Quick start
 
@@ -18,11 +18,12 @@ Clone this repo, open a terminal in its folder, and run:
 ./assemble
 ```
 
-Assemble your crew in three steps:
+Assemble your crew:
 
 1. Choose harnesses, with detected harnesses selected by default
 2. Choose content for each harness, including personas, skills, and/or plugins
-3. Review the destination paths and approve installation
+3. Optionally choose a default from the selected personas for each harness, or keep the current default
+4. Review the destination paths and approve installation
 
 A harness is detected when its command is on `PATH` or its configuration directory exists. Undetected harnesses are still available, so you can prepare their configuration in advance.
 
@@ -45,14 +46,20 @@ If Python is missing, too old, or unable to start, `./assemble` can offer to ins
 # Preview default selections without writing anything
 ./assemble codex dsh --dry-run
 
-# Install the first persona and all skills without opening the picker
+# Install all personas and skills without changing the active default
 ./assemble codex --yes
 
 # Install a specific skill, leaving the persona unchanged
 ./assemble codex --yes --no-persona --skill orchestrate
 
-# Install just the Occam persona
-./assemble claude --yes --persona occam --no-skills
+# Install Bob and Kevin, keeping the current default
+./assemble codex --yes --persona bob --persona kevin --no-skills
+
+# Install the crew and make Bob the default
+./assemble codex --yes --persona bob --persona kevin --persona stuart --default bob
+
+# Install and activate just the Occam persona
+./assemble claude --yes --persona occam --default occam --no-skills
 
 # Configure a different dsh profile, default is web
 ./assemble dsh --profile web
@@ -60,7 +67,9 @@ If Python is missing, too old, or unable to start, `./assemble` can offer to ins
 ./assemble --help
 ```
 
-Repeat `--skill NAME` or `--plugin NAME` to select multiple entries. Use `--preset NAME` for a standalone dsh preset. Plugin and preset names refer to their folders under `plugins/dsh/` and `presets/dsh/`. Neither folder currently contains standalone bundles
+Repeat `--persona NAME`, `--skill NAME`, or `--plugin NAME` to select multiple entries. Use `--preset NAME` for a standalone dsh preset. Plugin and preset names refer to their folders under `plugins/dsh/` and `presets/dsh/`. Neither folder currently contains standalone bundles
+
+`--default NAME` must name a persona (or dsh preset) selected in that run. Omit it to leave the active default unchanged, including on a fresh installation. Rerun with `--persona NAME --default NAME --no-skills` to activate an already installed persona. This also refreshes its installed instructions.
 
 Non-interactive runs require explicit harness names and either `--yes` or `--dry-run`. `--yes` skips the picker and installation confirmation, but does not approve replacing existing files
 
@@ -68,13 +77,18 @@ Non-interactive runs require explicit harness names and either `--yes` or `--dry
 
 | Content | Installation |
 | --- | --- |
-| Shared persona | Links `AGENTS.md` in the harness configuration directory |
-| Claude persona | Adds a managed `@` import to `CLAUDE.md`, preserving other instructions |
+| Shared persona (Claude, Codex, ZCode) | Links each selected file into `personas/` in the harness configuration directory |
+| Optional Codex / ZCode default | Writes a managed `AGENTS.md` with the selected persona and the installed persona directory |
+| Optional Claude default | Adds a managed `@` import and installed persona directory to `CLAUDE.md`, preserving other instructions |
 | Skill | Links its folder into the harness's `skills/` directory |
-| dsh persona | Builds a runtime bundle from the shared persona, installs it, and selects its default preset |
-| Standalone dsh plugin or preset | Installs through `dsh plugin --profile NAME add link:PATH`, and selects the preset when applicable |
+| dsh persona | Builds a runtime bundle from the shared persona, installs it, and optionally selects one installed preset as the default |
+| Standalone dsh plugin or preset | Installs through `dsh plugin --profile NAME add link:PATH`, and selects the preset only when chosen as the default |
+
+Choosing a default builds a directory of the other installed personas with their paths and guidance for switching personas or delegating. Rerun with the same default to refresh the directory after installing more personas. Codex and ZCode also refresh their managed copy of the default instructions on that run.
 
 Personas come from the same `personas/*.md` files for every harness. Shared personas and skills are linked to this checkout. dsh receives a generated bundle containing a copy of the selected persona, so rerun the installer after editing its instructions. Keep the repo in its installed location for linked content
+
+For Claude, Codex, and ZCode, `personas/` is a library of instruction files, not automatic registration of native subagents. Use those files as explicit persona inputs where the harness supports them; only the chosen default is loaded through the harness’s global instructions. dsh installs each persona as a selectable preset.
 
 Rerunning the installer refreshes generated content and skips links and bundles that already match. Deselecting an item leaves its existing installation unchanged
 
@@ -82,11 +96,25 @@ Existing files or directories require permission before being moved to a numbere
 
 After installing ZCode skills, refresh **Settings > Skills**. Restart other harnesses to pick up changes
 
+## Meet the crew
+
+| Persona | CLI ID | Role |
+| --- | --- | --- |
+| Occam | `occam` | Smallest clear, verifiable solution |
+| (We Are Bob) | `bob` | Master orchestration, purposeful replication, varied perspectives, and bounded follow-through |
+| Kevin (Home Alone) | `kevin` | Independent scout for a mid-level model; anticipates dependencies and sets actionable checks, alerts, and reminders |
+| Stuart (Little) | `stuart` | Nimble executor paired with `orchestrate`; completes bounded assignments and returns compact, verified handoffs |
+
+Bob coordinates; Kevin looks ahead; Stuart executes. Bob copies may take different investigative perspectives while sharing the same scope and constraints. Personas do not select a model or supply scheduling/delegation tools: they use the capabilities and permissions available in the harness. Reminders require a real supported wakeup mechanism.
+
 ## Repository layout
 
 ```text
 personas/
-  occam.md                 Shared behavior instructions
+  occam.md                 Practical simplicity
+  bob.md                   (We Are Bob), master orchestrator
+  kevin.md                 Kevin (Home Alone), proactive scout
+  stuart.md                Stuart (Little), focused executor
 skills/
   orchestrate/
     SKILL.md
@@ -99,7 +127,7 @@ assemble.py               Interactive picker and installer
 minions_art.py            Terminal artwork and reflected-light animation
 ```
 
-Add personas as `personas/NAME.md` and skills as `skills/NAME/SKILL.md`. Persona names must use lowercase letters, numbers, and hyphens for dsh compatibility. Every harness discovers the same persona files
+Add personas as `personas/NAME.md` and skills as `skills/NAME/SKILL.md`. Persona names must use lowercase letters, numbers, and hyphens for dsh compatibility. Optional persona `display_name` frontmatter sets its picker and review label while the filename remains its CLI ID (for example, `--persona stuart` displays **Stuart (Little)**). Orchestrate uses the installed persona directory in the default agent’s instructions to choose a persona for each assignment. Every harness discovers the same persona files
 
 dsh uses one runtime template rather than separate persona plugins. At installation, Minions fills in the persona's name and description, copies its Markdown instructions, and generates a package under `~/.dsh/.minions/personas/NAME/`. The generated preset loads that copy through dsh's instruction loader. Generated files are installer-managed, so edit the source persona or template instead
 
